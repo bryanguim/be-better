@@ -1,0 +1,73 @@
+name: Web app
+
+on:
+  push:
+    branches: [main]
+    paths: ['bundle.b64', 'patch.b64', '.github/workflows/web-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      APP_VERSION: 4.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extraire le projet
+        run: |
+          tr -d ' \n\r' < bundle.b64 | base64 -d > bundle.txz
+          tar xJf bundle.txz
+          if [ -f patch.b64 ]; then tr -d ' \n\r' < patch.b64 | base64 -d > patch.txz && tar xJf patch.txz; fi
+          mv be-better app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Adresse de la web app
+        working-directory: app
+        run: |
+          python3 - <<'PY'
+          import json, os
+          a = json.load(open('app.json'))
+          a['expo']['version'] = os.environ['APP_VERSION']
+          a['expo'].setdefault('experiments', {})['baseUrl'] = '/be-better'
+          json.dump(a, open('app.json', 'w'), ensure_ascii=False, indent=2)
+          PY
+
+      - name: Installer les dépendances
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Exporter la web app
+        working-directory: app
+        run: |
+          npx expo export -p web --output-dir dist
+          pip install --quiet pillow
+          python3 scripts/pwa.py dist /be-better
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
